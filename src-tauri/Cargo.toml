@@ -1,6 +1,6 @@
 [package]
 name = "beacon"
-version = "0.1.0"
+version = "1.0.0"
 description = "Beacon — 新站点自动接入 GTM / GA4 / GSC"
 authors = ["Beacon"]
 edition = "2021"

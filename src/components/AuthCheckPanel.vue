@@ -71,24 +71,34 @@ async function runCheck() {
 
 <style scoped>
 .auth {
-  max-width: 720px;
+  max-width: 760px;
+}
+
+.auth :deep(.panel) {
+  overflow: hidden;
 }
 
 .body {
   display: grid;
-  gap: 12px;
+  gap: 14px;
 }
 
 .empty {
   display: grid;
-  gap: 4px;
-  padding: 28px 8px 20px;
+  gap: 6px;
+  place-items: center;
+  margin: 8px 0 4px;
+  padding: 36px 20px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
   text-align: center;
 }
 
 .empty-title {
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: 14px;
+  color: var(--text);
 }
 
 .items {

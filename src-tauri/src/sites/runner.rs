@@ -2,14 +2,77 @@ use crate::commands::AppState;
 use crate::sites::deploy::run_deploy_check_step;
 use crate::sites::domain::{parse_new_site, NewSiteInput, ParseSiteError};
 use crate::sites::ga::{run_data_stream_step, run_ga_property_step};
-use crate::sites::gsc::{run_gsc_add_step, run_gsc_verify_step};
+use crate::sites::gsc::{ensure_gsc_meta_token, run_gsc_add_step, run_gsc_verify_step};
 use crate::sites::gtm::{run_gtm_container_step, StepResult};
 use crate::sites::gtm_publish::run_gtm_publish_step;
 use crate::sites::plan::{build_site_plan, SitePlan};
 use crate::sites::store::{SiteDetail, SiteStore, STEP_KEYS};
+use crate::sites::strapi::{outputs_after_push, push_tracking_by_domain};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// 应用启动时：恢复仍挂着 auto_check_at 的等待部署任务。
+pub fn resume_pending_auto_checks(state: Arc<AppState>) {
+  let pending: Vec<(i64, String)> = {
+    let store = state.sites.lock();
+    match store.list() {
+      Ok(sites) => sites
+        .into_iter()
+        .filter(|s| s.status == "waiting_deploy")
+        .filter_map(|s| {
+          s.outputs
+            .auto_check_at
+            .clone()
+            .map(|due| (s.id, due))
+        })
+        .collect(),
+      Err(_) => Vec::new(),
+    }
+  };
+  for (site_id, due_at) in pending {
+    schedule_auto_deploy_check(state.clone(), site_id, due_at);
+  }
+}
+
+/// Strapi 成功写入后：到点仍处于等待部署则自动触发检查（可被手动检查抢先）。
+fn schedule_auto_deploy_check(state: Arc<AppState>, site_id: i64, due_at: String) {
+  tauri::async_runtime::spawn(async move {
+    let sleep_for = chrono::DateTime::parse_from_rfc3339(&due_at)
+      .ok()
+      .map(|due| {
+        let wait = due.with_timezone(&chrono::Utc) - chrono::Utc::now();
+        wait.to_std().unwrap_or(Duration::ZERO)
+      })
+      .unwrap_or(Duration::from_secs(150));
+    if !sleep_for.is_zero() {
+      tokio::time::sleep(sleep_for).await;
+    }
+
+    {
+      let store = state.sites.lock();
+      let Ok(Some(site)) = store.get(site_id) else {
+        return;
+      };
+      if site.status != "waiting_deploy" {
+        return;
+      }
+      if site.outputs.auto_check_at.as_deref() != Some(due_at.as_str()) {
+        return;
+      }
+      if state.runner.is_active(site_id) {
+        return;
+      }
+      // 到点后清掉计划时间，避免 UI 继续倒计时 / 启动时重复恢复
+      let mut cleared = site.outputs.clone();
+      cleared.auto_check_at = None;
+      let _ = store.update(site_id, None, None, None, Some(&cleared));
+    }
+
+    let _ = start_site(state, site_id);
+  });
+}
 
 pub struct SiteRunner {
   active: Mutex<HashSet<i64>>,
@@ -43,11 +106,11 @@ impl SiteRunner {
 fn step_label(step: &str) -> String {
   match step {
     "gtm_container" => "创建 GTM 容器".into(),
-    "deploy_check" => "等待部署".into(),
+    "deploy_check" => "部署与验证检测".into(),
     "ga_property" => "创建 GA4 属性".into(),
     "data_stream" => "创建数据流".into(),
     "gtm_publish" => "发布 GTM".into(),
-    "gsc_verify" => "验证 GSC".into(),
+    "gsc_verify" => "提交 GSC 验证".into(),
     "gsc_add" => "加入 GSC".into(),
     other => other.to_string(),
   }
@@ -114,7 +177,9 @@ async fn run_steps(state: Arc<AppState>, site_id: i64) {
       "gtm_container" => {
         run_gtm_container_step(&state.google, &settings, &secrets, &site).await
       }
-      "deploy_check" => run_deploy_check_step(&settings, &site).await,
+      "deploy_check" => {
+        run_deploy_check_step(&state.google, &settings, &secrets, &site).await
+      }
       "ga_property" => {
         run_ga_property_step(&state.google, &settings, &secrets, &site).await
       }
@@ -152,22 +217,40 @@ async fn run_steps(state: Arc<AppState>, site_id: i64) {
 
     match result {
       Ok(result) if result.status == "waiting" => {
-        let store = state.sites.lock();
-        let _ = store.set_step(site_id, step, "waiting", &result.message);
-        let _ = store.update(
-          site_id,
-          Some("waiting_deploy"),
-          Some(step),
-          Some(None),
-          None,
-        );
+        let auto_check_at = {
+          let store = state.sites.lock();
+          let _ = store.set_step(site_id, step, "waiting", &result.message);
+          // 必须合并 outputs（例如 GSC META 令牌），否则前端无法展示/复制
+          let outputs = if let Ok(Some(current)) = store.get(site_id) {
+            Some(SiteStore::merge_outputs(&current.outputs, &result.outputs))
+          } else {
+            None
+          };
+          let due = outputs
+            .as_ref()
+            .and_then(|o| o.auto_check_at.clone());
+          let _ = store.update(
+            site_id,
+            Some("waiting_deploy"),
+            Some(step),
+            Some(None),
+            outputs.as_ref(),
+          );
+          due
+        };
+        if let Some(due) = auto_check_at {
+          schedule_auto_deploy_check(state.clone(), site_id, due);
+        }
         return;
       }
       Ok(result) => {
         let store = state.sites.lock();
         let _ = store.set_step(site_id, step, "done", &result.message);
         if let Ok(Some(current)) = store.get(site_id) {
-          let merged = SiteStore::merge_outputs(&current.outputs, &result.outputs);
+          let mut merged = SiteStore::merge_outputs(&current.outputs, &result.outputs);
+          if *step == "deploy_check" {
+            merged.auto_check_at = None;
+          }
           let _ = store.update(site_id, None, None, None, Some(&merged));
         }
       }
@@ -239,6 +322,87 @@ pub fn check_deploy(state: Arc<AppState>, site_id: i64) -> Result<SiteDetail, St
     }
   }
   start_site(state.clone(), site_id);
+  state
+    .sites
+    .lock()
+    .get_detail(site_id)?
+    .ok_or_else(|| "站点不存在".into())
+}
+
+/// 仅重试「调用接口自动填写」，不跑完整部署检查。成功则重新安排 150s 自动检查。
+pub async fn retry_strapi_push(
+  state: Arc<AppState>,
+  site_id: i64,
+) -> Result<SiteDetail, String> {
+  if state.runner.is_active(site_id) {
+    return Err("站点正在执行中，请稍后再试".into());
+  }
+  let site = {
+    let store = state.sites.lock();
+    store
+      .get(site_id)?
+      .ok_or_else(|| "站点不存在".to_string())?
+  };
+  let public_id = site
+    .outputs
+    .gtm_public_id
+    .clone()
+    .filter(|s| !s.trim().is_empty())
+    .ok_or_else(|| "缺少 GTM ID，请先完成「创建 GTM 容器」".to_string())?;
+
+  if !state.runner.try_begin(site_id) {
+    return Err("站点正在执行中，请稍后再试".into());
+  }
+
+  let (settings, secrets) = {
+    let cfg = state.config.lock();
+    (cfg.settings().clone(), cfg.secrets().clone())
+  };
+
+  let (push, patch, schedule) =
+    match ensure_gsc_meta_token(&state.google, &settings, &secrets, &site).await {
+      Ok((token, meta_outputs)) => {
+        let push =
+          push_tracking_by_domain(&settings, &secrets, &site.domain, &public_id, &token).await;
+        // 自动检查只安排一次
+        let schedule = push.ok
+          && site.status == "waiting_deploy"
+          && !site.outputs.auto_check_done;
+        let mut patch = outputs_after_push(&push, schedule);
+        patch.gsc_meta_token = meta_outputs.gsc_meta_token;
+        (push, patch, schedule)
+      }
+      Err(e) => {
+        let push = crate::sites::strapi::StrapiPushResult {
+          ok: false,
+          message: format!("获取 META 令牌失败，无法写入：{e}"),
+        };
+        (push.clone(), outputs_after_push(&push, false), false)
+      }
+    };
+
+  let due = {
+    let store = state.sites.lock();
+    let merged = if let Ok(Some(current)) = store.get(site_id) {
+      SiteStore::merge_outputs(&current.outputs, &patch)
+    } else {
+      patch.clone()
+    };
+    let due = merged.auto_check_at.clone();
+    let _ = store.update(site_id, None, None, None, Some(&merged));
+    if site.current_step == "deploy_check" && site.status == "waiting_deploy" {
+      let _ = store.set_step(site_id, "deploy_check", "waiting", &push.message);
+    }
+    due
+  };
+
+  if schedule {
+    if let Some(due) = due {
+      schedule_auto_deploy_check(state.clone(), site_id, due);
+    }
+  }
+  state.runner.end(site_id);
+
   state
     .sites
     .lock()

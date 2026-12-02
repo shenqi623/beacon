@@ -43,6 +43,20 @@ pub struct SiteOutputs {
   pub measurement_id: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub gtm_version_id: Option<String>,
+  /// Search Console META 验证令牌（content 值）；写入站点 <head> 后用于 webResource.insert。
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub gsc_meta_token: Option<String>,
+  /// 最近一次向 Strapi 推送跟踪配置是否成功
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub strapi_push_ok: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub strapi_push_message: Option<String>,
+  /// Strapi 成功后计划自动「检查部署与验证」的时间（RFC3339）；无则仅手动
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub auto_check_at: Option<String>,
+  /// 已用过一次性自动检查（成功安排过一次后即为 true，不再重复计时）
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub auto_check_done: bool,
   /// 添加站点时勾选；旧任务缺字段时反序列化为 false。
   #[serde(default)]
   pub track_click: bool,
@@ -484,6 +498,26 @@ impl SiteStore {
         .gtm_version_id
         .clone()
         .or_else(|| base.gtm_version_id.clone()),
+      gsc_meta_token: patch
+        .gsc_meta_token
+        .clone()
+        .or_else(|| base.gsc_meta_token.clone()),
+      strapi_push_ok: patch.strapi_push_ok.or(base.strapi_push_ok),
+      strapi_push_message: patch
+        .strapi_push_message
+        .clone()
+        .or_else(|| base.strapi_push_message.clone()),
+      // Strapi 本轮有结果时：允许用 None 清除自动检查计划
+      auto_check_at: if patch.strapi_push_ok.is_some() {
+        patch.auto_check_at.clone()
+      } else {
+        patch
+          .auto_check_at
+          .clone()
+          .or_else(|| base.auto_check_at.clone())
+      },
+      // 一次性自动检查：一旦标记完成则保持
+      auto_check_done: base.auto_check_done || patch.auto_check_done,
       // 监听预设仅在创建站点时写入，步骤产出不得覆盖
       track_click: base.track_click,
       track_outbound: base.track_outbound,

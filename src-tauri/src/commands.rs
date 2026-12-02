@@ -1,8 +1,8 @@
 use crate::config::{AppConfigResponse, ConfigStore, SaveConfigRequest};
 use crate::google::{run_oauth_login, AuthCheckResult, GoogleClient, OAuthStartResult};
 use crate::sites::{
-  check_deploy, create_and_start, delete_site, preview_site, resume_site, run_health_check,
-  NewSiteInput, Site, SiteDetail, SitePlan, SiteRunner, SiteStore,
+  check_deploy, create_and_start, delete_site, preview_site, resume_site, retry_strapi_push,
+  run_health_check, NewSiteInput, Site, SiteDetail, SitePlan, SiteRunner, SiteStore,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -142,6 +142,14 @@ pub async fn health_check_site_cmd(
   run_health_check(state.inner().clone(), id).await
 }
 
+#[tauri::command]
+pub async fn retry_strapi_push_cmd(
+  state: State<'_, Arc<AppState>>,
+  id: i64,
+) -> Result<SiteDetail, String> {
+  retry_strapi_push(state.inner().clone(), id).await
+}
+
 pub fn init_state(app: &AppHandle) -> Result<Arc<AppState>, String> {
   let data_dir = app
     .path()
@@ -150,10 +158,12 @@ pub fn init_state(app: &AppHandle) -> Result<Arc<AppState>, String> {
   let config = ConfigStore::load(data_dir.clone())?;
   let sites = SiteStore::open(&data_dir)?;
   sites.mark_interrupted()?;
-  Ok(Arc::new(AppState {
+  let state = Arc::new(AppState {
     config: Mutex::new(config),
     google: GoogleClient::new(),
     sites: Mutex::new(sites),
     runner: SiteRunner::new(),
-  }))
+  });
+  crate::sites::resume_pending_auto_checks(state.clone());
+  Ok(state)
 }

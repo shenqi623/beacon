@@ -15,6 +15,7 @@ struct GaProperty {
 #[derive(Debug, Clone)]
 struct GaDataStream {
   name: String,
+  display_name: String,
   stream_type: String,
   measurement_id: Option<String>,
   default_uri: Option<String>,
@@ -39,6 +40,11 @@ fn parse_stream(v: &Value) -> Option<GaDataStream> {
   let web = v.get("webStreamData");
   Some(GaDataStream {
     name: v.get("name")?.as_str()?.to_string(),
+    display_name: v
+      .get("displayName")
+      .and_then(|x| x.as_str())
+      .unwrap_or("")
+      .to_string(),
     stream_type: v.get("type")?.as_str()?.to_string(),
     measurement_id: web
       .and_then(|w| w.get("measurementId"))
@@ -62,6 +68,27 @@ fn hostname_of(uri: &str) -> Option<String> {
   url::Url::parse(&with_scheme)
     .ok()
     .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+}
+
+fn host_matches(a: &str, b: &str) -> bool {
+  let norm = |h: &str| {
+    let h = h.trim().trim_end_matches('.').to_ascii_lowercase();
+    h.strip_prefix("www.").unwrap_or(&h).to_string()
+  };
+  norm(a) == norm(b)
+}
+
+fn stream_matches_site(stream: &GaDataStream, site: &Site) -> bool {
+  if stream.stream_type != "WEB_DATA_STREAM" {
+    return false;
+  }
+  if let Some(host) = stream.default_uri.as_deref().and_then(hostname_of) {
+    if host_matches(&host, &site.domain) {
+      return true;
+    }
+  }
+  // Google 常按 displayName 判重；URI 对不上时仍按站点名称复用
+  !site.name.is_empty() && stream.display_name == site.name
 }
 
 async fn list_properties(
@@ -169,6 +196,15 @@ async fn find_or_create_property(
     match create_property(google, settings, secrets, account_id, &site.name).await {
       Ok(created) => return Ok((created, false)),
       Err(err) => {
+        if err.is_already_exists() {
+          if let Some(existing) = find().await? {
+            return Ok((existing, true));
+          }
+          return Err(format!(
+            "创建属性返回已存在，但列表中未找到同名属性「{}」：{}",
+            site.name, err.message
+          ));
+        }
         if !err.is_server_error() || attempt >= 5 {
           return Err(err.message);
         }
@@ -176,7 +212,7 @@ async fn find_or_create_property(
           (1000u64 * 2u64.pow(attempt)).min(32_000) + (rand::random::<u64>() % 1000);
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         if let Some(created) = find().await? {
-          return Ok((created, false));
+          return Ok((created, true));
         }
         attempt += 1;
       }
@@ -194,14 +230,7 @@ async fn find_or_create_stream(
   let default_uri = format!("https://{}", site.domain);
   let find = || async {
     let list = list_data_streams(google, settings, secrets, property_id).await?;
-    Ok::<_, String>(list.into_iter().find(|s| {
-      s.stream_type == "WEB_DATA_STREAM"
-        && s.default_uri
-          .as_deref()
-          .and_then(hostname_of)
-          .as_deref()
-          == Some(site.domain.as_str())
-    }))
+    Ok::<_, String>(list.into_iter().find(|s| stream_matches_site(s, site)))
   };
 
   if let Some(existing) = find().await? {
@@ -222,6 +251,15 @@ async fn find_or_create_stream(
     {
       Ok(created) => return Ok((created, false)),
       Err(err) => {
+        if err.is_already_exists() {
+          if let Some(existing) = find().await? {
+            return Ok((existing, true));
+          }
+          return Err(format!(
+            "创建数据流返回已存在，但列表中未匹配到域名「{}」或名称「{}」：{}",
+            site.domain, site.name, err.message
+          ));
+        }
         if !err.is_server_error() || attempt >= 5 {
           return Err(err.message);
         }
@@ -229,7 +267,7 @@ async fn find_or_create_stream(
           (1000u64 * 2u64.pow(attempt)).min(32_000) + (rand::random::<u64>() % 1000);
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
         if let Some(created) = find().await? {
-          return Ok((created, false));
+          return Ok((created, true));
         }
         attempt += 1;
       }
@@ -299,4 +337,39 @@ pub async fn run_data_stream_step(
       ..Default::default()
     },
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn host_matches_ignores_www() {
+    assert!(host_matches("www.test.co", "test.co"));
+    assert!(host_matches("TEST.CO", "test.co"));
+  }
+
+  #[test]
+  fn stream_matches_by_name_when_uri_missing() {
+    let site = Site {
+      id: 1,
+      domain: "test.co".into(),
+      name: "test.co".into(),
+      sitemap_url: "https://test.co/sitemap.xml".into(),
+      status: "running".into(),
+      current_step: "data_stream".into(),
+      error: None,
+      outputs: SiteOutputs::default(),
+      created_at: String::new(),
+      updated_at: String::new(),
+    };
+    let stream = GaDataStream {
+      name: "properties/1/dataStreams/2".into(),
+      display_name: "test.co".into(),
+      stream_type: "WEB_DATA_STREAM".into(),
+      measurement_id: Some("G-XXX".into()),
+      default_uri: None,
+    };
+    assert!(stream_matches_site(&stream, &site));
+  }
 }

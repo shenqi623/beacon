@@ -3,9 +3,8 @@ description: Beacon 项目开发规则
 alwaysApply: true
 ---
 
-- 开始任何任务前先阅读 `docs/SPEC.md`，以它为准。需求和 SPEC 冲突时，先指出冲突再动手，不要自行决定。
-- 一次只做 SPEC 第 7 节中的一项，完成后总结改动并停下，等待确认。
 - 正式运行时为 Tauri + Rust 后端 + Vue 前端；不要把 Node `server/` 当作正式后端继续扩展功能。
+- 以用户当前需求与 `docs/使用手册.md` 为准；有歧义先问再改。
 - 所有可配置项必须进可视化配置界面，不要要求用户手改 `.env`。
 - 不确定某个 Google API 的方法名或字段名时，明确说出来，不要编造。
 - 认证方式固定为 OAuth Refresh Token，不要引入服务账号。

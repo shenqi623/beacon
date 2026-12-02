@@ -77,7 +77,7 @@ export async function updateSettings(payload: SaveConfigPayload | Settings): Pro
 }
 
 export async function clearCredential(
-  field: 'clientId' | 'clientSecret' | 'refreshToken',
+  field: 'clientId' | 'clientSecret' | 'refreshToken' | 'strapiApiToken',
 ): Promise<SettingsResponse> {
   if (!isTauri()) throw new Error('清除凭证仅在桌面端可用')
   return invoke<SettingsResponse>('clear_credential', { field })
@@ -135,6 +135,12 @@ export const healthCheckSite = (id: number) =>
   isTauri()
     ? invokeSite<SiteDetail>('health_check_site_cmd', { id })
     : Promise.reject(new Error('健康检查仅支持桌面端'))
+
+/** 仅重试「调用接口自动填写」，不跑完整部署检查 */
+export const retryStrapiPush = (id: number) =>
+  isTauri()
+    ? invokeSite<SiteDetail>('retry_strapi_push_cmd', { id })
+    : Promise.reject(new Error('重新自动写入仅支持桌面端'))
 
 export function errorMessage(err: unknown): string {
   if (typeof err === 'string') return err

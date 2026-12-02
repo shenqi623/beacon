@@ -12,7 +12,7 @@ import { errorMessage, fetchSite } from '@/api'
 import { formatTime } from '@/format'
 
 const props = defineProps<{ sites: Site[]; selectedId: number | null; loaded: boolean }>()
-defineEmits<{ select: [id: number] }>()
+defineEmits<{ select: [id: number]; add: [] }>()
 
 const expanded = reactive<Record<number, boolean>>({})
 const stepsById = reactive<Record<number, SiteStep[]>>({})
@@ -23,7 +23,9 @@ const stepNumber = (site: Site) => STEP_KEYS.indexOf(site.currentStep) + 1
 
 const progressLabel = (site: Site) => {
   if (site.status === 'done') return '全部完成'
-  if (site.status === 'waiting_deploy') return '待部署 GTM'
+  if (site.status === 'waiting_deploy') {
+    return '待部署 GTM + META'
+  }
   if (site.status === 'failed') return `失败 · ${STEP_LABELS[site.currentStep]}`
   return `${stepNumber(site)}/${STEP_KEYS.length} · ${STEP_LABELS[site.currentStep]}`
 }
@@ -64,16 +66,22 @@ watch(
 
 <template>
   <section class="card list-card">
-    <header class="card-header">
+    <header class="card-header list-head">
       <div>
-        <h2 class="card-title">站点列表</h2>
-        <p class="card-subtitle">{{ loaded ? `共 ${sites.length} 个` : '加载中…' }}</p>
+        <h2 class="card-title">网站列表</h2>
+        <p class="card-subtitle">
+          {{ loaded ? `管理本机 ${sites.length} 个接入任务。` : '加载中…' }}
+        </p>
       </div>
+      <button type="button" class="btn btn-primary btn-sm" @click="$emit('add')">添加网站</button>
     </header>
 
     <div v-if="loaded && sites.length === 0" class="empty">
-      <p class="empty-title">还没有站点</p>
-      <p class="text-muted">在上方填写域名后即可开始接入。</p>
+      <div class="empty-box">
+        <p class="empty-title">还没有网站</p>
+        <p class="text-muted">添加网站后安装 GTM 代码，并完成 Search Console 验证。</p>
+        <button type="button" class="btn btn-primary btn-sm" @click="$emit('add')">添加网站</button>
+      </div>
     </div>
     <ul v-else class="list">
       <li
@@ -172,17 +180,36 @@ watch(
   padding: 10px 12px 8px;
 }
 
+.list-head {
+  flex: none;
+}
+
 .empty {
   flex: 1;
   display: grid;
-  gap: 4px;
   place-content: center;
   padding: 20px 16px;
+}
+
+.empty-box {
+  display: grid;
+  gap: 8px;
+  place-items: center;
+  width: min(100%, 320px);
+  padding: 28px 20px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
   text-align: center;
+}
+
+.list-head {
+  align-items: center;
 }
 
 .empty-title {
   font-weight: 600;
+  color: var(--text);
 }
 
 .list {
@@ -233,8 +260,8 @@ watch(
 
 .row.selected {
   border-color: var(--accent-border);
-  background: linear-gradient(180deg, #f2faf8 0%, var(--primary-soft) 100%);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--accent-soft);
+  box-shadow: none;
 }
 
 .row-main {
@@ -341,9 +368,9 @@ watch(
   margin: 6px 6px 6px 0;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: linear-gradient(180deg, #fff 0%, var(--surface) 100%);
-  color: var(--primary);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--accent);
   font: inherit;
   font-size: 11px;
   line-height: 1.1;
@@ -355,8 +382,9 @@ watch(
 }
 
 .row.selected .progress-toggle {
-  background: #fff;
+  background: var(--surface);
   border-color: var(--accent-border);
+  color: var(--accent);
 }
 
 .progress-toggle:hover {

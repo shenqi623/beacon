@@ -5,9 +5,8 @@ mod sites;
 
 use commands::{
   check_auth, check_site_deploy, clear_credential, create_site, delete_site_cmd, get_config,
-  health_check_site_cmd,
-  get_site, init_state, list_sites, open_data_dir, preview_site_cmd, resume_site_cmd, runtime_info,
-  save_config, start_google_auth,
+  get_site, health_check_site_cmd, init_state, list_sites, open_data_dir, preview_site_cmd,
+  resume_site_cmd, retry_strapi_push_cmd, runtime_info, save_config, start_google_auth,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -121,7 +120,8 @@ pub fn run() {
       check_site_deploy,
       resume_site_cmd,
       delete_site_cmd,
-      health_check_site_cmd
+      health_check_site_cmd,
+      retry_strapi_push_cmd
     ])
     .run(tauri::generate_context!());
 

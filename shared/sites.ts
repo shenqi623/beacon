@@ -12,11 +12,11 @@ export type StepKey = (typeof STEP_KEYS)[number]
 
 export const STEP_LABELS: Record<StepKey, string> = {
   gtm_container: '创建 GTM 容器',
-  deploy_check: '等待部署',
+  deploy_check: '部署与验证检测',
   ga_property: '创建 GA4 属性',
   data_stream: '创建数据流',
   gtm_publish: '发布 GTM',
-  gsc_verify: '验证 GSC',
+  gsc_verify: '提交 GSC 验证',
   gsc_add: '加入 GSC',
 }
 
@@ -57,6 +57,15 @@ export interface SiteOutputs {
   gaDataStreamId?: string
   measurementId?: string
   gtmVersionId?: string
+  /** Search Console META 验证 content */
+  gscMetaToken?: string
+  /** 最近一次向 Strapi 推送跟踪配置是否成功 */
+  strapiPushOk?: boolean
+  strapiPushMessage?: string
+  /** Strapi 成功后计划自动检查的时间（RFC3339） */
+  autoCheckAt?: string
+  /** 已用过一次性自动检查，不再重复倒计时 */
+  autoCheckDone?: boolean
   trackClick?: boolean
   trackOutbound?: boolean
   trackForm?: boolean

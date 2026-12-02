@@ -192,42 +192,45 @@ pub fn build_site_plan(
       },
       PlanStep {
         step: "deploy_check".into(),
-        label: "等待部署".into(),
-        operations: vec![op(
-          "抓取站点首页",
-          params_map(&[
-            ("url", site_url.clone()),
-            ("检查内容", "<GTM ID>".into()),
-          ]),
-        )],
-        notes: vec![
-          "GTM 发布完成后暂停；未检测到时请部署代码后点击「检查部署」".into(),
-        ],
-      },
-      PlanStep {
-        step: "gsc_verify".into(),
-        label: "验证 GSC".into(),
+        label: "部署与验证检测".into(),
         operations: vec![
           op(
             "Site Verification webResource.getToken",
             params_map(&[
-              ("verificationMethod", "TAG_MANAGER".into()),
-              ("site.type", "SITE".into()),
+              ("verificationMethod", "META".into()),
               ("site.identifier", site_url.clone()),
             ]),
           ),
           op(
-            "Site Verification webResource.insert",
+            "抓取站点首页",
             params_map(&[
-              ("verificationMethod", "TAG_MANAGER".into()),
-              ("site.identifier", site_url.clone()),
+              ("url", site_url.clone()),
+              ("检查内容", "GTM script+noscript 与 META".into()),
             ]),
           ),
         ],
-        notes: vec![format!(
-          "验证失败时每 {} 秒重试，最多 {} 次（可在配置中修改）",
-          settings.gsc_verify_retry_interval_sec, settings.gsc_verify_max_attempts
+        notes: vec![
+          "发布后一次性给出 GTM 代码与 META；用户部署后点一次「检查部署与验证」".into(),
+          "同时通过后才继续提交 GSC 验证".into(),
+        ],
+      },
+      PlanStep {
+        step: "gsc_verify".into(),
+        label: "提交 GSC 验证".into(),
+        operations: vec![op(
+          "Site Verification webResource.insert",
+          params_map(&[
+            ("verificationMethod", "META".into()),
+            ("site.identifier", site_url.clone()),
+          ]),
         )],
+        notes: vec![
+          "首页 GTM + META 均已检测到后自动 insert".into(),
+          format!(
+            "insert 失败时每 {} 秒重试，最多 {} 次（可在配置中修改）",
+            settings.gsc_verify_retry_interval_sec, settings.gsc_verify_max_attempts
+          ),
+        ],
       },
       PlanStep {
         step: "gsc_add".into(),

@@ -12,20 +12,28 @@ getRuntimeInfo()
   })
   .catch(() => {})
 
-const nav = [
-  { key: 'sites' as const, label: '站点', hint: '任务与进度' },
-  { key: 'settings' as const, label: '配置', hint: '账号 · 代理 · OAuth' },
-  { key: 'auth' as const, label: '授权', hint: '检查 Google 权限' },
+const navGroups = [
+  {
+    title: '工作台',
+    items: [{ key: 'sites' as const, label: '网站管理', hint: 'GTM · GA4 · GSC' }],
+  },
+  {
+    title: '系统',
+    items: [
+      { key: 'settings' as const, label: '配置', hint: '账号 · 代理 · OAuth' },
+      { key: 'auth' as const, label: '授权检查', hint: 'Google 权限' },
+    ],
+  },
 ]
 
 const pageTitle = computed(() => {
-  if (tab.value === 'sites') return '站点'
+  if (tab.value === 'sites') return '网站管理'
   if (tab.value === 'settings') return '配置'
-  return '授权'
+  return '授权检查'
 })
 
 const pageDesc = computed(() => {
-  if (tab.value === 'sites') return '添加域名，自动开通并跟踪 GTM / GA4 / Search Console'
+  if (tab.value === 'sites') return '添加网站，自动开通并跟踪 GTM / GA4 / Search Console'
   if (tab.value === 'settings') return '账号、代理与 OAuth 都在这里，不用改配置文件'
   return '确认凭证有效，并能访问 GA / GTM 账号'
 })
@@ -34,36 +42,45 @@ const pageDesc = computed(() => {
 <template>
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand">
+      <a class="brand" href="#" @click.prevent="tab = 'sites'">
         <span class="brand-mark" aria-hidden="true"></span>
-        <div class="brand-text">
+        <span class="brand-text">
           <span class="brand-name">Beacon</span>
-          <span class="brand-sub">GTM · GA4 · GSC</span>
-        </div>
-      </div>
+          <span class="brand-sub">SEO OPS</span>
+        </span>
+      </a>
 
       <nav class="nav" aria-label="主导航">
-        <button
-          v-for="item in nav"
-          :key="item.key"
-          type="button"
-          class="nav-item"
-          :class="{ active: tab === item.key }"
-          @click="tab = item.key"
-        >
-          <span class="nav-label">{{ item.label }}</span>
-          <span class="nav-hint">{{ item.hint }}</span>
-        </button>
+        <div v-for="group in navGroups" :key="group.title" class="nav-group">
+          <div class="nav-group-title">{{ group.title }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.key"
+            type="button"
+            class="nav-item"
+            :class="{ active: tab === item.key }"
+            @click="tab = item.key"
+          >
+            <span class="nav-label">{{ item.label }}</span>
+            <span class="nav-hint">{{ item.hint }}</span>
+          </button>
+        </div>
       </nav>
 
       <div class="sidebar-foot">
-        <span class="version">桌面版 0.1.0</span>
+        <div class="foot-user">
+          <span class="foot-avatar" aria-hidden="true">B</span>
+          <div class="foot-meta">
+            <span class="foot-name">Beacon</span>
+            <span class="foot-ver">桌面版 1.0.0</span>
+          </div>
+        </div>
       </div>
     </aside>
 
     <div class="main">
-      <header class="page-header">
-        <div>
+      <header v-if="tab !== 'sites'" class="page-header">
+        <div class="page-heading">
           <h1 class="page-title">{{ pageTitle }}</h1>
           <p class="page-desc">{{ pageDesc }}</p>
         </div>
@@ -83,34 +100,34 @@ const pageDesc = computed(() => {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100%;
-  background: transparent;
+  background: var(--bg);
 }
 
 .sidebar {
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--sidebar) 88%, #fff);
+  background: var(--sidebar);
   border-right: 1px solid var(--sidebar-border);
-  padding: 14px 10px 12px;
+  padding: 18px 12px 12px;
   min-height: 0;
-  backdrop-filter: blur(10px);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 8px 18px;
+  padding: 2px 8px 18px;
+  text-decoration: none;
+  color: inherit;
 }
 
 .brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
   background:
-    radial-gradient(circle at 50% 50%, #fff 0 2.5px, transparent 3.5px),
-    linear-gradient(145deg, #2dd4bf 0%, #0f766e 100%);
-  box-shadow: 0 4px 10px rgb(15 118 110 / 22%);
+    radial-gradient(circle at 50% 46%, #fff 0 3px, transparent 3.5px),
+    linear-gradient(145deg, #4589ff 0%, #0f62fe 100%);
   flex: none;
 }
 
@@ -122,56 +139,70 @@ const pageDesc = computed(() => {
 
 .brand-name {
   font-size: 15px;
-  font-weight: 720;
+  font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.2;
+  color: var(--text);
 }
 
 .brand-sub {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-subtle);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .nav {
   display: grid;
-  gap: 4px;
+  gap: 16px;
   flex: 1;
   min-height: 0;
   align-content: start;
+  overflow: auto;
+}
+
+.nav-group {
+  display: grid;
+  gap: 4px;
+}
+
+.nav-group-title {
+  padding: 0 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-subtle);
+  letter-spacing: 0.04em;
 }
 
 .nav-item {
-  position: relative;
   display: grid;
   gap: 1px;
   width: 100%;
   text-align: left;
-  padding: 9px 10px 9px 12px;
+  padding: 9px 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text);
+  color: var(--text-muted);
   cursor: pointer;
   transition:
     background 0.14s ease,
-    color 0.14s ease,
-    box-shadow 0.14s ease;
+    color 0.14s ease;
 }
 
 .nav-item:hover {
-  background: rgb(21 27 40 / 4%);
+  background: var(--surface-muted);
+  color: var(--text);
 }
 
 .nav-item.active {
-  background: linear-gradient(90deg, #eef8f6 0%, var(--accent-soft) 100%);
+  background: var(--accent-soft);
   color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .nav-label {
-  font-size: 13.5px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .nav-hint {
@@ -180,16 +211,48 @@ const pageDesc = computed(() => {
 }
 
 .nav-item.active .nav-hint {
-  color: rgb(15 118 110 / 72%);
+  color: rgb(15 98 254 / 72%);
 }
 
 .sidebar-foot {
-  padding: 10px 8px 2px;
+  padding: 12px 8px 4px;
   border-top: 1px solid var(--border);
-  margin-top: 8px;
+  margin-top: 12px;
 }
 
-.version {
+.foot-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+}
+
+.foot-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  flex: none;
+}
+
+.foot-meta {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.foot-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.foot-ver {
   font-size: 11px;
   color: var(--text-subtle);
 }
@@ -201,24 +264,33 @@ const pageDesc = computed(() => {
   min-height: 0;
   height: 100%;
   overflow: hidden;
+  background: var(--bg);
 }
 
 .page-header {
   flex: none;
-  padding: 14px 20px 10px;
-  border-bottom: 1px solid rgb(219 225 234 / 55%);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 24px 32px 8px;
+}
+
+.page-heading {
+  min-width: 0;
 }
 
 .page-title {
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.2;
+  color: var(--text);
 }
 
 .page-desc {
-  margin-top: 3px;
-  font-size: 12.5px;
+  margin-top: 4px;
+  font-size: 13px;
   color: var(--text-muted);
   line-height: 1.4;
 }
@@ -229,44 +301,12 @@ const pageDesc = computed(() => {
   display: flex;
   flex-direction: column;
   overflow: auto;
-  padding: 6px 20px 16px;
+  padding: 12px 32px 40px;
 }
 
 .page-body-fill {
   overflow: hidden;
-}
-
-@media (min-height: 900px) {
-  .page-header {
-    padding: 18px 24px 12px;
-  }
-
-  .page-title {
-    font-size: 20px;
-  }
-
-  .page-desc {
-    margin-top: 4px;
-    font-size: 12.5px;
-  }
-
-  .page-body {
-    padding: 8px 24px 20px;
-  }
-}
-
-@media (max-height: 760px) {
-  .page-header {
-    padding: 10px 16px 4px;
-  }
-
-  .page-desc {
-    display: none;
-  }
-
-  .page-body {
-    padding: 4px 16px 10px;
-  }
+  padding-top: 24px;
 }
 
 @media (max-width: 820px) {
@@ -282,13 +322,26 @@ const pageDesc = computed(() => {
 
   .nav {
     grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    gap: 4px;
+    grid-auto-columns: max-content;
+    gap: 8px;
+    overflow-x: auto;
   }
 
+  .nav-group {
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+  }
+
+  .nav-group-title,
   .nav-hint,
   .sidebar-foot {
     display: none;
+  }
+
+  .page-header,
+  .page-body {
+    padding-left: 16px;
+    padding-right: 16px;
   }
 }
 </style>

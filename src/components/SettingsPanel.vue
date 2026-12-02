@@ -22,6 +22,7 @@ const credentials = ref<CredentialStatus | null>(null)
 const dataDir = ref('')
 const clientIdInput = ref('')
 const clientSecretInput = ref('')
+const strapiTokenInput = ref('')
 const errors = ref<SettingsErrors>({})
 const loadError = ref('')
 const saving = ref(false)
@@ -30,38 +31,57 @@ const authPhase = ref('')
 const saveResult = ref<{ ok: boolean; message: string } | null>(null)
 const authMessage = ref<{ ok: boolean; message: string } | null>(null)
 
-function snapshotOf(settings: Settings, clientId: string, clientSecret: string) {
+function snapshotOf(
+  settings: Settings,
+  clientId: string,
+  clientSecret: string,
+  strapiToken: string,
+) {
   return JSON.stringify({
     settings,
     clientId: clientId.trim(),
     clientSecret: clientSecret.trim(),
+    strapiToken: strapiToken.trim(),
   })
 }
 
 function markSaved(settings: Settings) {
-  savedSnapshot.value = snapshotOf(settings, '', '')
+  savedSnapshot.value = snapshotOf(settings, '', '', '')
   clientIdInput.value = ''
   clientSecretInput.value = ''
+  strapiTokenInput.value = ''
 }
 
 const dirty = computed(() => {
   if (!form.value || !savedSnapshot.value) return false
   return (
-    snapshotOf(form.value, clientIdInput.value, clientSecretInput.value) !== savedSnapshot.value
+    snapshotOf(
+      form.value,
+      clientIdInput.value,
+      clientSecretInput.value,
+      strapiTokenInput.value,
+    ) !== savedSnapshot.value
   )
 })
 
-watch([clientIdInput, clientSecretInput], () => {
+watch([clientIdInput, clientSecretInput, strapiTokenInput], () => {
   if (saveResult.value?.ok) saveResult.value = null
 })
 
 onMounted(async () => {
   try {
     const data = await fetchSettings()
-    form.value = data.settings
-    credentials.value = data.credentials
+    form.value = {
+      ...data.settings,
+      strapiEnabled: data.settings.strapiEnabled ?? false,
+      strapiBaseUrl: data.settings.strapiBaseUrl ?? '',
+    }
+    credentials.value = {
+      ...data.credentials,
+      strapiApiToken: data.credentials.strapiApiToken ?? false,
+    }
     dataDir.value = data.dataDir ?? ''
-    markSaved(data.settings)
+    markSaved(form.value)
   } catch (err) {
     loadError.value = `加载配置失败：${errorMessage(err)}`
   }
@@ -78,17 +98,42 @@ async function save(options?: { quiet?: boolean }): Promise<boolean> {
   saving.value = true
   if (!options?.quiet) saveResult.value = null
   errors.value = {}
+
+  if (form.value.strapiEnabled) {
+    if (!form.value.strapiBaseUrl.trim()) {
+      saveResult.value = { ok: false, message: '已开启自动填写时请填写 Base URL' }
+      saving.value = false
+      return false
+    }
+    const tokenTyped = strapiTokenInput.value.trim()
+    if (!tokenTyped && !credentials.value?.strapiApiToken) {
+      saveResult.value = { ok: false, message: '已开启自动填写时请填写 API Token' }
+      saving.value = false
+      return false
+    }
+  }
+
+  const tokenToSave = strapiTokenInput.value.trim() || undefined
   try {
     const payload: SaveConfigPayload = {
       settings: form.value,
       clientId: clientIdInput.value.trim() || undefined,
       clientSecret: clientSecretInput.value.trim() || undefined,
+      strapiApiToken: tokenToSave,
     }
     const data = await updateSettings(payload)
-    form.value = data.settings
-    credentials.value = data.credentials
+    form.value = {
+      ...data.settings,
+      strapiEnabled: data.settings.strapiEnabled ?? false,
+      strapiBaseUrl: data.settings.strapiBaseUrl ?? '',
+    }
+    credentials.value = {
+      ...data.credentials,
+      // 本次若提交了 Token，即使回包缺字段也视为已设置
+      strapiApiToken: Boolean(data.credentials.strapiApiToken) || Boolean(tokenToSave),
+    }
     dataDir.value = data.dataDir ?? dataDir.value
-    markSaved(data.settings)
+    markSaved(form.value)
     if (!options?.quiet) {
       saveResult.value = { ok: true, message: '已保存' }
     }
@@ -138,12 +183,15 @@ async function authorize() {
   }
 }
 
-async function clearField(field: 'clientId' | 'clientSecret' | 'refreshToken') {
+async function clearField(
+  field: 'clientId' | 'clientSecret' | 'refreshToken' | 'strapiApiToken',
+) {
   try {
     const data = await clearCredential(field)
     credentials.value = data.credentials
     if (field === 'clientId') clientIdInput.value = ''
     if (field === 'clientSecret') clientSecretInput.value = ''
+    if (field === 'strapiApiToken') strapiTokenInput.value = ''
     if (form.value) markSaved(form.value)
     saveResult.value = { ok: true, message: '已清除' }
   } catch (err) {
@@ -382,6 +430,86 @@ async function openDir() {
       <section class="panel">
         <header class="panel-header">
           <div>
+            <h2 class="panel-title">自动填写（接口）</h2>
+            <p class="panel-subtitle">
+              开关打开后，进入「等待部署」时会调用接口自动填入 GTM 容器 ID 与 Search Console META；关闭则只走手动粘贴。打开时必须配置 Base URL 与 API Token。
+            </p>
+          </div>
+        </header>
+        <div class="panel-body stack-sm">
+          <label class="toggle">
+            <input
+              type="checkbox"
+              :checked="form.strapiEnabled"
+              @change="setField('strapiEnabled', ($event.target as HTMLInputElement).checked)"
+            />
+            <span>调用接口自动填写</span>
+          </label>
+          <template v-if="form.strapiEnabled">
+            <label class="field">
+              <span class="field-label">Base URL <span class="req">必填</span></span>
+              <input
+                class="input selectable"
+                :value="form.strapiBaseUrl"
+                placeholder="https://cms.example.com"
+                @input="setField('strapiBaseUrl', ($event.target as HTMLInputElement).value)"
+              />
+              <span class="field-hint">例如 https://cms.example.com（不要末尾斜杠）；PUT /api/globals/tracking-by-domain，扁平 JSON，Token 需 Global update</span>
+            </label>
+            <label class="field">
+              <span class="field-label">API Token <span class="req">必填</span></span>
+              <input
+                v-model="strapiTokenInput"
+                class="input selectable"
+                type="password"
+                :placeholder="
+                  credentials?.strapiApiToken ? '已设置，留空表示不修改' : '输入 API Token'
+                "
+                autocomplete="new-password"
+              />
+              <span class="field-hint">填写后须点底部「保存配置」，状态才会变为「已设置」。</span>
+            </label>
+            <ul v-if="credentials" class="status-list">
+              <li>
+                <span class="status-name">API Token</span>
+                <span class="status-right">
+                  <span
+                    class="badge"
+                    :class="
+                      credentials.strapiApiToken
+                        ? 'badge-done'
+                        : strapiTokenInput.trim()
+                          ? 'badge-waiting'
+                          : 'badge-failed'
+                    "
+                  >
+                    {{
+                      credentials.strapiApiToken
+                        ? '已设置'
+                        : strapiTokenInput.trim()
+                          ? '待保存'
+                          : '未设置'
+                    }}
+                  </span>
+                  <button
+                    v-if="isTauri() && credentials.strapiApiToken"
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    @click="clearField('strapiApiToken')"
+                  >
+                    清除
+                  </button>
+                </span>
+              </li>
+            </ul>
+          </template>
+          <p v-else class="field-hint">开关关闭时不会调用接口，站点仍可手动复制安装代码。</p>
+        </div>
+      </section>
+
+      <section class="panel">
+        <header class="panel-header">
+          <div>
             <h2 class="panel-title">执行节奏</h2>
             <p class="panel-subtitle">GTM 写操作限速与 GSC 验证重试策略。</p>
           </div>
@@ -446,7 +574,7 @@ async function openDir() {
 
 <style scoped>
 .settings {
-  max-width: 860px;
+  max-width: 920px;
 }
 
 .dirty-bar {
@@ -454,12 +582,12 @@ async function openDir() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
-  padding: 10px 12px;
-  border: 1px solid #efd7a0;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid #f1e0a8;
   border-radius: var(--radius-sm);
   background: var(--warning-soft);
-  color: #6e4a00;
+  color: var(--warning);
   font-size: 12.5px;
   line-height: 1.4;
   position: sticky;
@@ -469,7 +597,19 @@ async function openDir() {
 
 .stack {
   display: grid;
-  gap: 12px;
+  gap: 14px;
+}
+
+.settings :deep(.panel) {
+  overflow: hidden;
+}
+
+.settings :deep(.panel-header) {
+  padding: 16px 18px 10px;
+}
+
+.settings :deep(.panel-body) {
+  padding: 0 18px 18px;
 }
 
 .stack-sm {
@@ -573,6 +713,13 @@ async function openDir() {
 
 .path {
   word-break: break-all;
+}
+
+.req {
+  color: var(--danger, #c0392b);
+  font-weight: 600;
+  font-size: 11px;
+  margin-left: 4px;
 }
 
 @media (max-width: 720px) {

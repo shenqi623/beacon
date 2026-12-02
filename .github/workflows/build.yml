@@ -61,7 +61,7 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      # 打 tag（如 v0.1.0）时创建 Draft Release；手动 Run workflow 时只上传 Artifacts
+      # 打 tag（如 v1.0.0）时创建 Draft Release；手动 Run workflow 时只上传 Artifacts
       - name: Build (release tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: tauri-apps/tauri-action@v1

@@ -95,7 +95,7 @@ defineEmits<{ close: [] }>()
   padding: 14px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .step-index {

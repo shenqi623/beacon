@@ -14,6 +14,12 @@ pub struct Settings {
   pub gsc_verify_max_attempts: u32,
   pub proxy_enabled: bool,
   pub proxy_url: String,
+  /// 启用后，等待部署前向 Strapi 推送 GTM ID + META content
+  #[serde(default)]
+  pub strapi_enabled: bool,
+  /// 例如 https://cms.example.com （不要末尾斜杠）
+  #[serde(default)]
+  pub strapi_base_url: String,
 }
 
 impl Default for Settings {
@@ -28,6 +34,8 @@ impl Default for Settings {
       gsc_verify_max_attempts: 15,
       proxy_enabled: false,
       proxy_url: "http://127.0.0.1:7897".into(),
+      strapi_enabled: false,
+      strapi_base_url: String::new(),
     }
   }
 }
@@ -38,6 +46,9 @@ pub struct Secrets {
   pub client_id: String,
   pub client_secret: String,
   pub refresh_token: String,
+  /// Strapi API Token；不得回传前端完整值
+  #[serde(default)]
+  pub strapi_api_token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -53,6 +64,7 @@ pub struct CredentialStatus {
   pub client_id: bool,
   pub client_secret: bool,
   pub refresh_token: bool,
+  pub strapi_api_token: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +82,8 @@ pub struct SaveConfigRequest {
   /// 仅在非空时覆盖已保存值
   pub client_id: Option<String>,
   pub client_secret: Option<String>,
+  #[serde(default, alias = "strapi_api_token")]
+  pub strapi_api_token: Option<String>,
 }
 
 pub struct ConfigStore {
@@ -122,6 +136,7 @@ impl ConfigStore {
       client_id: !s.client_id.trim().is_empty(),
       client_secret: !s.client_secret.trim().is_empty(),
       refresh_token: !s.refresh_token.trim().is_empty(),
+      strapi_api_token: !s.strapi_api_token.trim().is_empty(),
     }
   }
 
@@ -135,6 +150,13 @@ impl ConfigStore {
 
   pub fn save_request(&mut self, req: SaveConfigRequest) -> Result<AppConfigResponse, String> {
     validate_settings(&req.settings)?;
+    let next_strapi_token = match &req.strapi_api_token {
+      Some(token) if !token.trim().is_empty() => token.trim().to_string(),
+      _ => self.data.secrets.strapi_api_token.clone(),
+    };
+    if req.settings.strapi_enabled && next_strapi_token.trim().is_empty() {
+      return Err("已开启「调用接口自动填写」时请填写 API Token".into());
+    }
     self.data.settings = req.settings;
     if let Some(id) = req.client_id {
       let id = id.trim().to_string();
@@ -146,6 +168,12 @@ impl ConfigStore {
       let secret = secret.trim().to_string();
       if !secret.is_empty() {
         self.data.secrets.client_secret = secret;
+      }
+    }
+    if let Some(token) = req.strapi_api_token {
+      let token = token.trim().to_string();
+      if !token.is_empty() {
+        self.data.secrets.strapi_api_token = token;
       }
     }
     self.persist()?;
@@ -166,6 +194,7 @@ impl ConfigStore {
       "clientSecret" => self.data.secrets.client_secret.clear(),
       "refreshToken" => self.data.secrets.refresh_token.clear(),
       "clientId" => self.data.secrets.client_id.clear(),
+      "strapiApiToken" => self.data.secrets.strapi_api_token.clear(),
       _ => return Err(format!("未知字段：{field}")),
     }
     self.persist()?;
@@ -205,6 +234,17 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
       return Err("已启用代理时请填写代理地址".into());
     }
     url::Url::parse(url).map_err(|_| "代理地址格式不正确，例如 http://127.0.0.1:7897".to_string())?;
+  }
+  if settings.strapi_enabled {
+    let base = settings.strapi_base_url.trim();
+    if base.is_empty() {
+      return Err("已开启「调用接口自动填写」时请填写 Base URL".into());
+    }
+    let parsed = url::Url::parse(base)
+      .map_err(|_| "Base URL 格式不正确，例如 https://cms.example.com".to_string())?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+      return Err("Base URL 仅支持 http 或 https".into());
+    }
   }
   Ok(())
 }

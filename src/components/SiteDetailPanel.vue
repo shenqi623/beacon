@@ -15,6 +15,7 @@ import {
   fetchSite,
   healthCheckSite,
   resumeSite,
+  retryStrapiPush,
 } from '@/api'
 import { formatTime } from '@/format'
 
@@ -29,6 +30,7 @@ const actionError = ref('')
 const acting = ref(false)
 const deleting = ref(false)
 const healthChecking = ref(false)
+const strapiRetrying = ref(false)
 const copied = ref<string | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -42,15 +44,88 @@ const snippets = computed(() =>
   site.value?.outputs.gtmPublicId ? gtmSnippets(site.value.outputs.gtmPublicId) : null,
 )
 
+const waitingDeploy = computed(() => site.value?.status === 'waiting_deploy')
+
+/** Google / 旧数据可能把整段 meta 存进 gscMetaToken，只取 content 再拼一行。 */
+function normalizeGscMetaToken(raw: string): string {
+  const t = raw.trim()
+  if (!t) return ''
+  if (!t.includes('<')) return t
+  const re = /\bcontent\s*=\s*["']([^"'<>]+)["']/gi
+  let last = ''
+  let m: RegExpExecArray | null
+  while ((m = re.exec(t))) {
+    const v = m[1]?.trim()
+    if (v) last = v
+  }
+  return last || t
+}
+
+const gscMetaContent = computed(() => {
+  const raw = site.value?.outputs.gscMetaToken
+  if (!raw) return null
+  const token = normalizeGscMetaToken(raw)
+  return token || null
+})
+
+const gscMetaTag = computed(() =>
+  gscMetaContent.value
+    ? `<meta name="google-site-verification" content="${gscMetaContent.value}" />`
+    : null,
+)
+
+const showInstallBlock = computed(() => Boolean(snippets.value || gscMetaTag.value))
+
+const strapiPushOk = computed(() => site.value?.outputs.strapiPushOk)
+const strapiPushMessage = computed(() => site.value?.outputs.strapiPushMessage)
+const autoCheckAt = computed(() => site.value?.outputs.autoCheckAt)
+
+/** 距自动检查的剩余秒数；无计划或已过期为 null */
+const autoCheckRemainSec = ref<number | null>(null)
+let countdownTimer: ReturnType<typeof setInterval> | undefined
+
+function refreshAutoCheckCountdown() {
+  const raw = autoCheckAt.value
+  if (!raw || site.value?.status !== 'waiting_deploy') {
+    autoCheckRemainSec.value = null
+    return
+  }
+  const due = Date.parse(raw)
+  if (Number.isNaN(due)) {
+    autoCheckRemainSec.value = null
+    return
+  }
+  autoCheckRemainSec.value = Math.max(0, Math.ceil((due - Date.now()) / 1000))
+}
+
+const autoCheckCountdownLabel = computed(() => {
+  const sec = autoCheckRemainSec.value
+  if (sec === null) return null
+  if (sec <= 0) return '即将自动检查…'
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return m > 0 ? `${m} 分 ${s} 秒后自动检查` : `${s} 秒后自动检查`
+})
+
+watch(
+  [autoCheckAt, waitingDeploy],
+  () => {
+    clearInterval(countdownTimer)
+    refreshAutoCheckCountdown()
+    if (autoCheckAt.value && waitingDeploy.value) {
+      countdownTimer = setInterval(refreshAutoCheckCountdown, 1000)
+    }
+  },
+  { immediate: true },
+)
+
 const outputTiles = computed(() => {
   const outputs = site.value?.outputs ?? {}
+  // 界面只展示这三项；属性/容器数字 ID、发布版本等仍保存在本机数据库 outputs 中
   return [
     { label: 'GTM ID', value: outputs.gtmPublicId },
     { label: 'GA4 衡量 ID', value: outputs.measurementId },
-    { label: 'GA4 属性 ID', value: outputs.gaPropertyId },
-    { label: 'GA4 数据流 ID', value: outputs.gaDataStreamId },
-    { label: 'GTM 容器 ID', value: outputs.gtmContainerId },
-    { label: 'GTM 发布版本', value: outputs.gtmVersionId },
+    { label: 'GSC 验证 content', value: gscMetaContent.value ?? undefined },
   ].filter((tile): tile is { label: string; value: string } => Boolean(tile.value))
 })
 
@@ -75,7 +150,13 @@ async function load() {
   } catch (err) {
     loadError.value = `加载失败：${errorMessage(err)}`
   }
-  if (site.value?.status === 'running') pollTimer = setTimeout(load, POLL_INTERVAL_MS)
+  // running：跟进度；waiting + 有自动检查：到点后后端会改状态，需轮询接上
+  if (
+    site.value?.status === 'running' ||
+    (site.value?.status === 'waiting_deploy' && site.value.outputs.autoCheckAt)
+  ) {
+    pollTimer = setTimeout(load, POLL_INTERVAL_MS)
+  }
 }
 
 watch(
@@ -88,7 +169,10 @@ watch(
   { immediate: true },
 )
 
-onBeforeUnmount(() => clearTimeout(pollTimer))
+onBeforeUnmount(() => {
+  clearTimeout(pollTimer)
+  clearInterval(countdownTimer)
+})
 
 async function runAction(action: (id: number) => Promise<SiteDetail>, label: string) {
   actionError.value = ''
@@ -140,6 +224,20 @@ async function runHealthCheck() {
     actionError.value = `健康检查失败：${errorMessage(err)}`
   } finally {
     healthChecking.value = false
+  }
+}
+
+async function runRetryStrapi() {
+  actionError.value = ''
+  strapiRetrying.value = true
+  try {
+    site.value = await retryStrapiPush(props.siteId)
+    emit('changed')
+    load()
+  } catch (err) {
+    actionError.value = `重新自动写入失败：${errorMessage(err)}`
+  } finally {
+    strapiRetrying.value = false
   }
 }
 </script>
@@ -225,12 +323,16 @@ async function runHealthCheck() {
           <span v-if="actionError">{{ actionError }}</span>
         </div>
 
-        <div v-if="site.status === 'waiting_deploy'" class="alert alert-warning">
-          <span class="alert-title">还差一步：把 GTM 装到网站</span>
+        <div v-if="waitingDeploy" class="alert alert-warning">
+          <span class="alert-title">请一次性部署 GTM + Search Console meta</span>
           <span>
-            Google 侧已就绪。复制下方两段代码贴到每个页面，再点「检查部署」。检测
-            <code>{{ site.outputs.gtmPublicId }}</code>
-            是否出现在首页原始 HTML 中（前端动态插入检测不到）。
+            下方会给出全部安装代码（无论 Strapi 自动写入是否成功，都请保留手动粘贴）。写入网站原始
+            HTML 后可手动点「检查部署与验证」；将同时检测
+            <code>{{ site.outputs.gtmPublicId || 'GTM' }}</code>
+            与验证 meta（不要只看 Elements）。
+          </span>
+          <span v-if="autoCheckCountdownLabel" class="text-muted">
+            {{ autoCheckCountdownLabel }}（应用保持打开即可；也可提前手动检查）
           </span>
           <div class="alert-actions">
             <button
@@ -240,10 +342,42 @@ async function runHealthCheck() {
               @click="runAction(checkDeploy, '检查')"
             >
               <span v-if="acting" class="spinner"></span>
-              检查部署
+              检查部署与验证
             </button>
           </div>
           <span v-if="actionError">{{ actionError }}</span>
+        </div>
+
+        <div
+          v-if="strapiPushMessage"
+          class="alert"
+          :class="strapiPushOk ? 'alert-success' : 'alert-danger'"
+        >
+          <span class="alert-title">{{
+            strapiPushOk ? '自动填写已写入' : '自动填写写入未成功'
+          }}</span>
+          <pre class="strapi-diag selectable">{{ strapiPushMessage }}</pre>
+          <span v-if="strapiPushOk && waitingDeploy && autoCheckCountdownLabel" class="text-muted">
+            约 150 秒后自动检查一次；若仍未通过，请自行点「检查部署与验证」。
+          </span>
+          <span
+            v-else-if="strapiPushOk && waitingDeploy && site.outputs.autoCheckDone"
+            class="text-muted"
+          >
+            自动检查已执行过且未通过。请确认页面生效后，自行点「检查部署与验证」。
+          </span>
+          <div v-if="!strapiPushOk" class="alert-actions">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="acting || strapiRetrying"
+              @click="runRetryStrapi"
+            >
+              <span v-if="strapiRetrying" class="spinner"></span>
+              重新自动写入
+            </button>
+            <span class="text-muted">仅重试接口填写，不会跳过手动代码；上方为完整失败原因便于排查</span>
+          </div>
         </div>
 
         <div v-if="site.status === 'done'" class="alert alert-success">
@@ -251,42 +385,58 @@ async function runHealthCheck() {
           <span>GTM、GA4、Search Console 已打通。可随时做健康检查确认是否仍正常。</span>
         </div>
 
-        <section v-if="snippets" class="install" :class="{ 'install-focus': site.status === 'waiting_deploy' }">
+        <section
+          v-if="showInstallBlock"
+          class="install"
+          :class="{ 'install-focus': waitingDeploy }"
+        >
           <div class="install-head">
             <div>
-              <h3 class="section-title">网站只需安装 GTM</h3>
+              <h3 class="section-title">一次性安装代码</h3>
               <p class="install-lead text-muted">
-                只要部署
-                <strong class="mono">{{ site.outputs.gtmPublicId }}</strong>
-                。GA4 与 GSC 验证会随 GTM 自动完成，不必另贴代码。
+                以下
+                <template v-if="snippets">GTM（{{ site.outputs.gtmPublicId }}）</template>
+                <template v-if="snippets && gscMetaTag"> 与 </template>
+                <template v-if="gscMetaTag">Search Console META</template>
+                请一并写入网站原始 HTML。
               </p>
             </div>
           </div>
           <div class="snippets">
-            <div class="snippet">
+            <div v-if="snippets" class="snippet">
               <div class="snippet-bar">
                 <span class="snippet-step">1</span>
-                <span>放到 <code>&lt;head&gt;</code> 尽量靠前</span>
+                <span>GTM · 放到 <code>&lt;head&gt;</code> 尽量靠前</span>
                 <button type="button" class="btn btn-sm" @click="copy(snippets.head, 'head')">
                   {{ copied === 'head' ? '已复制' : '复制' }}
                 </button>
               </div>
               <pre class="selectable">{{ snippets.head }}</pre>
             </div>
-            <div class="snippet">
+            <div v-if="snippets" class="snippet">
               <div class="snippet-bar">
                 <span class="snippet-step">2</span>
-                <span>放到 <code>&lt;body&gt;</code> 开始标签后</span>
+                <span>GTM · 放到 <code>&lt;body&gt;</code> 开始标签后</span>
                 <button type="button" class="btn btn-sm" @click="copy(snippets.body, 'body')">
                   {{ copied === 'body' ? '已复制' : '复制' }}
                 </button>
               </div>
               <pre class="selectable">{{ snippets.body }}</pre>
             </div>
+            <div v-if="gscMetaTag" class="snippet">
+              <div class="snippet-bar">
+                <span class="snippet-step">{{ snippets ? 3 : 1 }}</span>
+                <span>META · 放到 <code>&lt;head&gt;</code></span>
+                <button type="button" class="btn btn-sm" @click="copy(gscMetaTag, 'meta')">
+                  {{ copied === 'meta' ? '已复制' : '复制' }}
+                </button>
+              </div>
+              <pre class="selectable">{{ gscMetaTag }}</pre>
+            </div>
           </div>
         </section>
 
-        <section v-if="outputTiles.length" class="ids">
+        <section v-if="outputTiles.length" class="ids" :class="{ 'install-focus': waitingDeploy }">
           <h3 class="section-title">产出 ID</h3>
           <div class="tiles">
             <button
@@ -347,7 +497,7 @@ async function runHealthCheck() {
             </div>
           </div>
           <div
-            v-if="actionError && site.status !== 'failed' && site.status !== 'waiting_deploy'"
+            v-if="actionError && site.status !== 'failed' && !waitingDeploy"
             class="alert alert-danger"
           >
             {{ actionError }}
@@ -489,14 +639,14 @@ async function runHealthCheck() {
 }
 
 .install-focus {
-  padding: 10px 12px;
-  border: 1px solid #efd7a0;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-border);
   border-radius: var(--radius);
-  background: linear-gradient(180deg, #fffaf0 0%, #fff 48%);
+  background: var(--accent-soft);
 }
 
 .install-focus .section-title {
-  color: var(--warning);
+  color: var(--accent);
 }
 
 .snippet-step {
@@ -526,20 +676,23 @@ async function runHealthCheck() {
 .tile {
   position: relative;
   display: grid;
-  gap: 1px;
-  padding: 7px 10px;
+  gap: 4px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-muted);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
 }
 
 .tile:hover {
-  border-color: var(--primary);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .tile-label {
@@ -548,8 +701,9 @@ async function runHealthCheck() {
 }
 
 .tile-value {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
+  color: var(--accent);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -627,8 +781,8 @@ async function runHealthCheck() {
 }
 
 .health-pass {
-  border-color: #b8dfc8;
-  background: #f6fbf8;
+  border-color: #a7f0ba;
+  background: var(--success-soft);
 }
 
 .health-pass .health-item-status {
@@ -636,8 +790,8 @@ async function runHealthCheck() {
 }
 
 .health-fail {
-  border-color: #f0c4c0;
-  background: #fff8f7;
+  border-color: #ffd7d9;
+  background: var(--danger-soft);
 }
 
 .health-fail .health-item-status {
@@ -673,8 +827,9 @@ async function runHealthCheck() {
 
 .snippet {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
+  background: var(--surface);
 }
 
 .snippet-bar {

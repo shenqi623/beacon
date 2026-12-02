@@ -83,6 +83,15 @@ impl ApiError {
   pub fn is_server_error(&self) -> bool {
     self.status >= 500
   }
+
+  /// 409 / ALREADY_EXISTS / 文案含 already exists：应复查列表并复用，而不是当失败退出。
+  pub fn is_already_exists(&self) -> bool {
+    if self.status == 409 {
+      return true;
+    }
+    let m = self.message.to_ascii_lowercase();
+    m.contains("already exists") || m.contains("already_exists") || m.contains("duplicate")
+  }
 }
 
 pub struct GoogleClient {
@@ -116,7 +125,7 @@ impl GoogleClient {
   pub fn build_http_opts(settings: &Settings, force_direct: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
       .timeout(Duration::from_secs(30))
-      .user_agent("Beacon/0.1")
+      .user_agent("Beacon/1.0")
       // 空 POST 在 HTTP/2 下偶发被 Google 边缘节点当成无 Content-Length → 411
       .http1_only();
     if !force_direct && settings.proxy_enabled {
